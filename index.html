@@ -84,12 +84,79 @@
             text-shadow: 1px 1px 2px #000; pointer-events: none;
         }
 
-        /* センターガイド（撮影前の照準） */
+        /* 🌟 センターガイド兼 水準器（撮影前） */
         #aim-guide {
-            position: fixed; top: 50%; left: 50%;
+            position: fixed; top: 45%; left: 50%;
             transform: translate(-50%, -50%);
-            width: 40px; height: 40px; border: 2px solid rgba(255,255,255,0.7);
+            width: 64px; height: 64px; border: 2px solid rgba(255,255,255,0.75);
             border-radius: 50%; z-index: 3; pointer-events: none;
+            box-shadow: 0 0 4px rgba(0,0,0,0.6);
+            transition: border-color 0.15s;
+        }
+        /* ターゲット中心の小さな基準円 */
+        #aim-guide::before {
+            content: ''; position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 14px; height: 14px; border: 1.5px solid rgba(255,255,255,0.6);
+            border-radius: 50%;
+        }
+        /* 左右の傾きを示す水平バー */
+        #level-horizon {
+            position: absolute; top: 50%; left: 50%;
+            width: 150px; height: 2px;
+            background-color: rgba(255,255,255,0.65);
+            transform: translate(-50%, -50%) rotate(0deg);
+            box-shadow: 0 0 3px rgba(0,0,0,0.7);
+            display: none;
+            transition: background-color 0.15s;
+        }
+        /* 2軸バブル（気泡） */
+        #level-bubble {
+            position: absolute; top: 50%; left: 50%;
+            width: 12px; height: 12px; border-radius: 50%;
+            background-color: #ffcc00;
+            border: 1.5px solid #fff;
+            transform: translate(-50%, -50%);
+            box-shadow: 0 0 4px rgba(0,0,0,0.8);
+            display: none;
+            transition: background-color 0.15s;
+        }
+        /* 水平OK時のハイライト */
+        #aim-guide.is-level {
+            border-color: #00e676;
+            box-shadow: 0 0 10px rgba(0, 230, 118, 0.8);
+        }
+        #aim-guide.is-level #level-horizon,
+        #aim-guide.is-level #level-bubble {
+            background-color: #00e676;
+        }
+
+        /* 🌟 画面上部の水準器ステータス＆iOS許可ボタン */
+        #level-top-bar {
+            position: fixed; top: 15px; left: 50%;
+            transform: translateX(-50%);
+            z-index: 25; text-align: center;
+            width: max-content; max-width: 92%;
+        }
+        #level-status {
+            display: none;
+            background: rgba(0, 0, 0, 0.65);
+            padding: 8px 16px; border-radius: 20px;
+            font-size: 0.9rem; font-weight: bold;
+            border: 1.5px solid rgba(255,255,255,0.4);
+            backdrop-filter: blur(4px);
+        }
+        #level-status.is-level {
+            border-color: #00e676;
+            color: #00e676;
+        }
+        #btn-sensor-perm {
+            display: none;
+            background: rgba(255, 152, 0, 0.92);
+            color: #fff; font-size: 0.95rem; font-weight: bold;
+            padding: 10px 18px; border-radius: 25px; border: none;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.4);
+            width: auto;
         }
 
         /* UIパネル（下部） */
@@ -150,7 +217,19 @@
 
     <!-- 映像・画像エリア -->
     <video id="camera-view" autoplay playsinline muted></video>
-    <div id="aim-guide"></div>
+    
+    <!-- 🌟 画面上部の水準器表示 / iOS許可ボタン -->
+    <div id="level-top-bar">
+        <button id="btn-sensor-perm" onclick="requestSensorPermission()">🧭 水準器をONにする</button>
+        <div id="level-status">前後: --° / 左右: --°</div>
+    </div>
+
+    <!-- 🌟 センターガイド兼 水準器 -->
+    <div id="aim-guide">
+        <div id="level-horizon"></div>
+        <div id="level-bubble"></div>
+    </div>
+
     <canvas id="photo-canvas"></canvas>
 
     <!-- 🌟 十字視準レイヤー -->
@@ -163,7 +242,7 @@
     <!-- 📸 撮影モードのUI -->
     <div class="ui-panel" id="mode-camera">
         <div style="text-align:center; margin-bottom:10px; font-weight:bold; color:#ccc;">
-            木とポールを画面中央に収めて撮影
+            ポールを立木の横に添え、水平に構えて撮影
         </div>
         <button class="btn-green" onclick="takePhoto()">📸 撮影する (画面を固定)</button>
     </div>
@@ -173,7 +252,7 @@
         
         <div class="result-area">
             <div>
-                <div class="result-title">胸高直径 (DBH)v1.0</div>
+                <div class="result-title">胸高直径 (DBH)v1.1</div>
                 <div style="margin-top:5px;">
                     <select id="ref-len" onchange="calculateDBH()">
                         <option value="20">基準: 20cm</option>
@@ -213,8 +292,20 @@
         const refSelect = document.getElementById('ref-len');
         const dbhDisplay = document.getElementById('dbh-val');
 
-        // --- カメラ起動 ---
-        async function startCamera() {
+        // 水準器用DOM
+        const aimGuide = document.getElementById('aim-guide');
+        const levelHorizon = document.getElementById('level-horizon');
+        const levelBubble = document.getElementById('level-bubble');
+        const levelTopBar = document.getElementById('level-top-bar');
+        const levelStatus = document.getElementById('level-status');
+        const btnSensorPerm = document.getElementById('btn-sensor-perm');
+
+        let smoothPitch = 0;
+        let smoothRoll = 0;
+        let isSensorActive = false;
+
+        // --- カメラ＆センサー初期化 ---
+        async function startApp() {
             try {
                 // フルHD以上の高解像度を要求
                 const stream = await navigator.mediaDevices.getUserMedia({ 
@@ -224,8 +315,77 @@
             } catch (err) {
                 alert("カメラの起動に失敗しました: " + err.message);
             }
+
+            // センサー初期化（iOSは許可ボタンを表示、Android等はそのまま開始）
+            if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+                btnSensorPerm.style.display = 'inline-block';
+            } else if (typeof DeviceMotionEvent !== 'undefined') {
+                window.addEventListener('devicemotion', handleMotion);
+            }
         }
-        window.onload = startCamera;
+        window.onload = startApp;
+
+        // --- iOS用 センサー許可リクエスト ---
+        async function requestSensorPermission() {
+            try {
+                const permission = await DeviceMotionEvent.requestPermission();
+                if (permission === 'granted') {
+                    btnSensorPerm.style.display = 'none';
+                    window.addEventListener('devicemotion', handleMotion);
+                } else {
+                    alert("水準器のセンサー許可が拒否されました。");
+                }
+            } catch (e) {
+                alert("センサー起動エラー: " + e.message);
+            }
+        }
+
+        // --- 🌟 水準器の計算と描画（重力加速度から算出・ジンバルロック回避） ---
+        function handleMotion(e) {
+            const acc = e.accelerationIncludingGravity;
+            if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
+
+            // 初回受信時に水準器UIを表示
+            if (!isSensorActive) {
+                isSensorActive = true;
+                levelHorizon.style.display = 'block';
+                levelBubble.style.display = 'block';
+                levelStatus.style.display = 'inline-block';
+            }
+
+            // iOSとAndroidで重力加速度の符号が逆のため、垂直構え時に y > 0 になるよう統一
+            const sign = (acc.y < 0) ? -1 : 1;
+            const ax = acc.x * sign;
+            const ay = acc.y * sign;
+            const az = acc.z * sign;
+
+            // 前後の傾き（垂直構えで0°）と左右の傾き（水平で0°）
+            const rawPitch = Math.atan2(az, Math.hypot(ax, ay)) * (180 / Math.PI);
+            const rawRoll  = Math.atan2(ax, ay) * (180 / Math.PI);
+
+            // 平滑化（手の細かいブレを抑える）
+            smoothPitch = smoothPitch * 0.78 + rawPitch * 0.22;
+            smoothRoll  = smoothRoll  * 0.78 + rawRoll  * 0.22;
+
+            // 気泡の移動量（最大 ±26px に制限）
+            const maxOffset = 26;
+            const offsetX = Math.max(-maxOffset, Math.min(maxOffset, smoothRoll * 1.6));
+            const offsetY = Math.max(-maxOffset, Math.min(maxOffset, smoothPitch * 1.6));
+
+            levelBubble.style.transform = `translate(calc(-50% + ${offsetX}px), calc(-50% + ${offsetY}px))`;
+            levelHorizon.style.transform = `translate(-50%, -50%) rotate(${smoothRoll}deg)`;
+
+            // 前後・左右ともに ±3.0° 以内なら水平OK
+            const isLevel = Math.abs(smoothPitch) <= 3.0 && Math.abs(smoothRoll) <= 3.0;
+            aimGuide.classList.toggle('is-level', isLevel);
+            levelStatus.classList.toggle('is-level', isLevel);
+
+            const pStr = smoothPitch.toFixed(1);
+            const rStr = smoothRoll.toFixed(1);
+            levelStatus.textContent = isLevel
+                ? `✓ 水平OK (前後 ${pStr}° / 左右 ${rStr}°)`
+                : `前後 ${pStr}° / 左右 ${rStr}°`;
+        }
 
         // --- 撮影処理 ---
         function takePhoto() {
@@ -237,7 +397,8 @@
             
             // UIの切り替え
             video.style.display = 'none';
-            document.getElementById('aim-guide').style.display = 'none';
+            aimGuide.style.display = 'none';
+            levelTopBar.style.display = 'none';
             document.getElementById('mode-camera').style.display = 'none';
             
             canvas.style.display = 'block';
@@ -259,7 +420,8 @@
         // --- 撮り直し処理 ---
         function retakePhoto() {
             video.style.display = 'block';
-            document.getElementById('aim-guide').style.display = 'block';
+            aimGuide.style.display = 'block';
+            levelTopBar.style.display = 'block';
             document.getElementById('mode-camera').style.display = 'flex';
             
             canvas.style.display = 'none';
@@ -317,9 +479,6 @@
             startX = clientX;
             startY = clientY;
             
-            // 現在のleft/topを取得
-            const rect = guideWrapper.getBoundingClientRect();
-            // 親要素（body）から見た相対位置
             initialLeft = guideWrapper.offsetLeft;
             initialTop = guideWrapper.offsetTop;
         }
