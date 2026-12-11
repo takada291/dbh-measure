@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dbh-measure-v1.0.2';
+const CACHE_NAME = 'dbh-measure-v1.1';
 const urlsToCache = [
   './',
   'index.html',
